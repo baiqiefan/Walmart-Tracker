@@ -1,0 +1,112 @@
+import os, json, hashlib, time, glob
+from datetime import date
+import requests
+import pandas as pd
+from dotenv import load_dotenv
+
+load_dotenv()
+TABLE_ID = "c9814ce8-03ce-4ff8-8ec6-fce624b89dca"
+URL = f"https://mostlyright.md/api/v2/public/tables/{TABLE_ID}/query"
+CACHE_DIR = "data"
+MAX_PAGES = 20  # safety net: 20 x 10,000 rows is more than the whole table
+
+
+def _post(body):
+    """One API call: retries on 429, clear error on 402, returns the JSON."""
+    headers = {"x-api-key": os.environ["MOSTLYRIGHT_USE_KEY"]}
+
+    # retry the SAME request on 429 (up to 5 tries)
+    for attempt in range(5):
+        resp = requests.post(URL, json=body, headers=headers, timeout=60)
+        if resp.status_code != 429:
+            break
+        wait = int(resp.headers.get("Retry-After", 10))
+        print(f"rate limited, waiting {wait}s...")
+        time.sleep(wait)
+
+    if resp.status_code == 402:
+        raise RuntimeError(f"Allowance used up: {resp.json().get('upgrade_url')}")
+    resp.raise_for_status()
+    return resp.json()
+
+
+def current_version():
+    """Ask the API which table version is live. Costs 1 query + 1 row."""
+    data = _post({"columns": ["store_id"], "limit": 1})
+    return data["table"]["version_id"]
+
+
+def query(columns, filters=None, page_size=10_000, check_version=True):
+    body = {"columns": columns, "filters": filters or [], "limit": page_size}
+
+    # cache file = <query hash>_<version>.parquet
+    key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
+
+    if check_version:
+        version = current_version()
+        path = os.path.join(CACHE_DIR, f"{key}_{version[:8]}.parquet")
+        if os.path.exists(path):
+            print(f"cache hit (version {version[:8]} is current): {path}")
+            return pd.read_parquet(path)
+    else:
+        # offline / save a query: use whatever version we cached last
+        matches = sorted(glob.glob(os.path.join(CACHE_DIR, f"{key}_*.parquet")),
+                         key=os.path.getmtime)
+        if matches:
+            print(f"cache hit (version not checked): {matches[-1]}")
+            return pd.read_parquet(matches[-1])
+
+    # page through the API
+    rows, cursor = [], None
+    for page in range(MAX_PAGES):
+        if cursor is not None:
+            body["cursor"] = cursor
+
+        data = _post(body)
+        rows.extend(data["rows"])
+        cols = [c["name"] for c in data["columns"]]
+        version = data["table"]["version_id"]  # the version we actually got
+        cursor = data["next_cursor"]
+        print(f"page {page + 1}: {len(data['rows'])} rows")
+        if cursor is None:
+            break
+    else:
+        raise RuntimeError(f"Stopped after {MAX_PAGES} pages without reaching the end")
+
+    df = pd.DataFrame(rows, columns=cols)  # columns= keeps names even with 0 rows
+    if df.empty:
+        print("warning: 0 rows returned, not caching (check your filters)")
+        return df
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"])
+    df["version_id"] = version
+    df["fetched_at"] = pd.Timestamp(date.today())
+
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    path = os.path.join(CACHE_DIR, f"{key}_{version[:8]}.parquet")
+    df.to_parquet(path, index=False)
+    return df
+
+
+def aggregate(group_by, aggregates, filters=None):
+    body = {
+        "columns": group_by,
+        "group_by": group_by,
+        "aggregates": aggregates,
+        "filters": filters or [],
+        "limit": 100,
+    }
+    data = _post(body)
+    execution = data.get("execution", {})
+    if execution.get("truncated") or data.get("truncated"):
+        raise ValueError("The API returned only some groups. Increase the limit.")
+
+    print(execution)
+    return pd.DataFrame(data["rows"])
+
+
+if __name__ == "__main__":
+    df = query(["store_id", "date", "z"],
+               [{"column": "state", "operator": "eq", "value": "RI"}])
+    print(df.shape)
+    print(df.head())
