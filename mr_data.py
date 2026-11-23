@@ -88,21 +88,28 @@ def query(columns, filters=None, page_size=10_000, check_version=True):
     return df
 
 
-def aggregate(group_by, aggregates, filters=None):
+def aggregate(group_by, aggregates, filters=None, *, limit=100, order_by=None,
+              opening_version_id=None):
+    if not 1 <= limit <= 10_000:
+        raise ValueError("limit must be between 1 and 10,000 groups")
     body = {
         "columns": group_by,
         "group_by": group_by,
         "aggregates": aggregates,
         "filters": filters or [],
-        "limit": 100,
+        "limit": limit,
     }
+    if order_by:
+        body["order_by"] = order_by
+    if opening_version_id:
+        body["opening_version_id"] = opening_version_id
     data = _post(body)
     execution = data.get("execution", {})
     if execution.get("truncated") or data.get("truncated"):
         raise ValueError("The API returned only some groups. Increase the limit.")
 
     print(execution)
-    return pd.DataFrame(data["rows"])
+    return pd.DataFrame(data["rows"], columns=[c["name"] for c in data["columns"]])
 
 
 if __name__ == "__main__":

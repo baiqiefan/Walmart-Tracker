@@ -12,11 +12,13 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - Deps: requests, pandas, pyarrow, python-dotenv
 
 ## Phase 1 — Explore
-- [~] Coverage and missing months
+- [x] Coverage and missing months
   - [x] Rhode Island cache (`226c23cf`): 77 rows across 5 stores, 0 repeated store-months. Two stores have 37 observed months each and three have one each.
   - [x] Nationwide count by exact date: 38 groups returned, untruncated. November 2026 had 2,793 rows on Nov 1 and 717 on Nov 21.
   - [x] Combined exact-date counts by calendar month; verified November 2026 totals 3,510 observations.
-  - [ ] Check for missing calendar months in the nationwide series.
+  - [x] Nationwide series covers all 37 expected months from November 2023 through November 2026.
+  - [x] November 2026 nationwide audit on version `226c23cf`: 3,510 rows, 3,510 distinct store IDs, zero repeated stores and zero overlap between the two dates. Month-end completeness is unverified.
+  - [x] Saved `charts/monthly_observations.png` through October 2026. Exclude November from closed-month comparisons and signal estimates for this snapshot.
 - [ ] lot_mapped vs 300 m circle stores
 - [ ] Distribution of z
 - [ ] Images per month over time
@@ -47,7 +49,9 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
 - [ ] README with charts, methods, limits (code and charts only, no raw data)
 
 ## Notes / open questions
-- Table id: `c9814ce8-03ce-4ff8-8ec6-fce624b89dca`; version `f5fa7a16-6d5f-599d-8ea8-2f9086339a2a` (released 2026-11-19); 100,578 rows; licence: null (unstated)
+- Table ID `c9814ce8-03ce-4ff8-8ec6-fce624b89dca`. Original snapshot `f5fa7a16-6d5f-599d-8ea8-2f9086339a2a` (released 2026-11-19) had 100,578 rows. Licence unstated.
+- The table refreshed to `226c23cf-e264-5986-af11-54d762bd61fb`, observed by 2026-11-22. The nationwide coverage chart and November audit explicitly request this immutable version. The original row total belongs to the earlier version.
+- Grouped requests use one query plus the returned group rows under the published free-tier rule. The verified coverage run returned 38 date groups and 3,510 November store groups. Execution statistics report performance and result size. Account usage is the source for actual balance.
 - MCP connects anonymously: schema + sample (first 500 rows) only. No filter/sort without a key.
 - Key: self-serve `mr_use_...` at https://mostlyright.md/dashboard/settings/access (shown once). Store as `MOSTLYRIGHT_USE_KEY`.
 - REST (verified in OpenAPI spec https://mostlyright.md/api/v2/public/openapi.json): `POST https://mostlyright.md/api/v2/public/tables/{tableId}/query`, header `x-api-key: mr_use_...`. Full Parquet: `GET .../current` (avoid — access rule).
