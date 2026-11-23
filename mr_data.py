@@ -1,4 +1,5 @@
 import os, json, hashlib, time, glob
+from tempfile import NamedTemporaryFile
 from datetime import date
 import requests
 import pandas as pd
@@ -103,13 +104,36 @@ def aggregate(group_by, aggregates, filters=None, *, limit=100, order_by=None,
         body["order_by"] = order_by
     if opening_version_id:
         body["opening_version_id"] = opening_version_id
+        key = hashlib.sha256(json.dumps([TABLE_ID, body], sort_keys=True).encode()).hexdigest()
+        path = os.path.join(CACHE_DIR, f"aggregate_{key}.parquet")
+        if os.path.isfile(path):
+            print(f"aggregate cache hit ({opening_version_id[:8]})")
+            return pd.read_parquet(path)
     data = _post(body)
     execution = data.get("execution", {})
     if execution.get("truncated") or data.get("truncated"):
         raise ValueError("The API returned only some groups. Increase the limit.")
 
     print(execution)
-    return pd.DataFrame(data["rows"], columns=[c["name"] for c in data["columns"]])
+    
+    df = pd.DataFrame(data["rows"], columns=[c["name"] for c in data["columns"]])
+    if df.empty:
+        print("warning: 0 groups returned. not caching (check your filters)")
+        return df
+    
+    if opening_version_id:
+        if data["table"]["version_id"] != opening_version_id:
+            raise ValueError("Aggregate response has an unexpected table version.")
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with NamedTemporaryFile(dir=CACHE_DIR, delete=False) as temp:
+            temp_path = temp.name
+        try:
+            df.to_parquet(temp_path, index=False)
+            os.replace(temp_path, path)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+    return df
 
 
 if __name__ == "__main__":

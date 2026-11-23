@@ -19,6 +19,10 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - [x] Nationwide series covers all 37 expected months from November 2023 through November 2026.
   - [x] November 2026 nationwide audit on version `226c23cf`: 3,510 rows, 3,510 distinct store IDs, zero repeated stores and zero overlap between the two dates. Month-end completeness is unverified.
   - [x] Saved `charts/monthly_observations.png` through October 2026. Exclude November from closed-month comparisons and signal estimates for this snapshot.
+  - [x] On snapshot `226c23cf`, grouping the full history by store ID and taking the minimum date returned 3,559 stores. All 717 rows on Nov 21 were stores first seen that day. Across those rows the mean image count was 0 and the mean baseline and z were null. Distinguish listed stores from stores with a usable signal.
+  - [ ] Compare the all-available-store signal with a matched same-store signal. For each year-over-year comparison, require usable observations in both months and report the number of matched stores. Use only information available at the forecast date.
+  - [ ] Explain the coverage changes. April to July 2024 fell from 2,639 to 2,376 rows. February to April 2025 rose from 2,645 to 2,829 while mean images per returned row rose from 2.84 to 3.74. Missing stores are absent from these means. Sentinel-1C data access opened March 26, 2025 according to [ESA](https://lps25.esa.int/lps25-presentations/presentations/1297/_1297.pdf). Check source acquisition records to establish attribution.
+  - [x] Cache complete, version-pinned aggregates under `data/` by table and full request body. With the Rhode Island and aggregate caches populated, rerunning `explore.py` uses zero API queries.
 - [ ] lot_mapped vs 300 m circle stores
 - [ ] Distribution of z
 - [ ] Images per month over time
