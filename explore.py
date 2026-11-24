@@ -72,15 +72,14 @@ monthly["share_usable"] = monthly["n_usable"] / monthly["n_rows"]
 print(monthly.tail())
 
 closed = monthly.reindex(expected_months[:-1])
-x = closed.index.to_timestamp()
 print("Min share usable (closed months):", closed["share_usable"].min())
-
+x = closed.index.to_timestamp()
 
 fig, ax = plt.subplots(figsize=(10, 4))
 ax.plot(x, closed["n_rows"], marker="o", label="Listed rows")
 ax.plot(x, closed["n_usable"], marker="o", label="Usable rows (z not null)")
 ax.set_ylim(bottom=0)
-ax.set_title("Walmart parking lot coverage by month through October 2026")
+ax.set_title("Walmart lot coverage through Oct 2026 (usable = listed in every closed month)")
 ax.set_xlabel("Month")
 ax.set_ylabel("Number of observations")
 ax.legend()
@@ -91,6 +90,48 @@ chart_dir.mkdir(exist_ok=True)
 fig.savefig(chart_dir / "monthly_coverage.png", dpi=180)
 plt.close(fig)
 
+# Lot type in one closed month: one row per store.
+lot_types = aggregate(
+    group_by=["lot_mapped"],
+    aggregates=[
+        {"function": "count", "as": "n_stores"},
+        {"function": "avg", "column": "z", "as": "mean_z"},
+        {"function": "avg", "column": "images", "as": "mean_images"},
+    ],
+    filters=[{"column": "date", "operator": "eq", "value": "2026-10-01"}],
+    opening_version_id=snapshot,
+)
+print(lot_types)
 
+lot_by_date = aggregate(
+    group_by=["date", "lot_mapped"],
+    aggregates=[
+        {"function": "count", "as": "n_stores"},
+        {"function": "avg", "column": "z", "as": "mean_z"},
+    ],
+    limit=200,
+    opening_version_id=snapshot,
+)
 
+lot_by_date["date"] = pd.to_datetime(lot_by_date["date"])
+lot_by_date = lot_by_date[lot_by_date["date"] < pd.Timestamp("2026-11-01")]
 
+stores_per_month = lot_by_date.groupby(lot_by_date["date"].dt.to_period("M"))["n_stores"].sum()
+if not stores_per_month.equals(monthly_counts.reindex(stores_per_month.index)):
+    raise ValueError("Lot-type counts do not reconcile with monthly totals.")
+
+z_wide = lot_by_date.pivot(index="date", columns="lot_mapped", values="mean_z")
+z_wide["gap"] = z_wide[False] - z_wide[True]
+print(z_wide["gap"].describe())
+
+fig, ax = plt.subplots(figsize=(10, 4))
+ax.plot(z_wide.index, z_wide[False], marker="o", label="300 m circle")
+ax.plot(z_wide.index, z_wide[True], marker="o", label="Mapped lot")
+ax.axhline(0, color="grey", linewidth=0.8)
+ax.set_title("Mean z by lot type, Nov 2023 to Oct 2026")
+ax.set_xlabel("Month")
+ax.set_ylabel("Mean z (dB)")
+ax.legend()
+fig.tight_layout()
+fig.savefig(chart_dir / "z_by_lot_type.png", dpi=180)
+plt.close(fig)
