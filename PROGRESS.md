@@ -27,7 +27,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - Oct 2026: 1,855 mapped vs 960 circle stores (sum = 2,815 ✓). Mapped lots get slightly more images (3.1 vs 2.8).
   - Gap (circle − mapped mean z) flips with season: −0.3 to −0.8 in Dec–Feb (mapped lots much brighter in winter, likely wet/snowy asphalt), +0.1 to +0.5 in Apr–Oct. 36-month mean ≈ 0. Summer gap widening (2024 ~+0.15, 2026 ~+0.4), unexplained, could be composition. Chart: `charts/z_by_lot_type.png`.
   - Implications: compare same month across years; weather-adjust per lot type; same-store panel for composition.
-- [ ] Distribution of z
+- [x] Distribution of z (Jan 2026 vs Jul 2026, ~5.6k raw rows; chart `charts/z_distribution.png`)
+  - Median 0.45 (Jan) vs -0.33 (Jul); IQR ~1.9 but std ~2.0 and range -27 to +22: heavy tails, ~8-9% of stores have |z| > 3 each month.
+  - Tails are not explained by image count (share |z| > 3 is 6-12% at every image count).
+  - Winter shift is mostly in mapped lots; circle-store distribution barely moves between Jan and Jul.
+  - Use median or trimmed mean for the chain index (Phase 3), not the plain mean.
+  - NOTE: these raw rows came from new snapshot `78be526f-d089-50bc-af75-d8f5c8092768` (query() is not version-pinned); aggregates are still pinned to `226c23cf`. Jul 2026 count (2,810) matches the old snapshot.
 - [ ] Images per month over time
 
 ## Phase 2 — Validate the signal

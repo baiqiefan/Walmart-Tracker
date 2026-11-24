@@ -1,5 +1,6 @@
 from mr_data import query, aggregate
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
@@ -134,4 +135,31 @@ ax.set_ylabel("Mean z (dB)")
 ax.legend()
 fig.tight_layout()
 fig.savefig(chart_dir / "z_by_lot_type.png", dpi=180)
+plt.close(fig)
+# Distribution of z: raw rows for one winter and one summer month (~5.5k rows).
+months = {"Jan 2026": "2026-01-01", "Jul 2026": "2026-07-01"}
+z_rows = pd.concat(
+    [query(["store_id", "date", "z", "lot_mapped", "images"],
+           [{"column": "date", "operator": "eq", "value": day}]).assign(month=label)
+     for label, day in months.items()],
+    ignore_index=True,
+)
+
+print(z_rows.groupby("month")["z"].describe(percentiles=[0.01, 0.25, 0.5, 0.75, 0.99]).round(2))
+print("Skew:", z_rows.groupby("month")["z"].skew().round(2).to_dict())
+print("Share |z| > 3:", z_rows["z"].abs().gt(3).groupby(z_rows["month"]).mean().round(3).to_dict())
+
+fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
+bins = np.linspace(-4, 4, 81)
+for ax, (mapped, label) in zip(axes, [(True, "Mapped lot"), (False, "300 m circle")]):
+    for month, grp in z_rows[z_rows["lot_mapped"] == mapped].groupby("month"):
+        ax.hist(grp["z"].clip(-4, 4), bins=bins, alpha=0.5, label=month)
+    ax.axvline(0, color="grey", linewidth=0.8)
+    ax.set_title(label)
+    ax.set_xlabel("z (dB), clipped to ±4")
+axes[0].set_ylabel("Stores")
+axes[0].legend()
+fig.suptitle("Distribution of z, winter vs summer")
+fig.tight_layout()
+fig.savefig(chart_dir / "z_distribution.png", dpi=180)
 plt.close(fig)
