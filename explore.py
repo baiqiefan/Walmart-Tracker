@@ -65,7 +65,7 @@ usable = aggregate(
 )
 
 coverage = counts_by_date.merge(usable, on="date", how="left")
-coverage["n_usable"] = coverage["n_usable"].fillna(0)
+coverage["n_usable"] = coverage["n_usable"].fillna(0).astype(int)
 
 monthly = coverage.groupby("month")[["n_rows", "n_usable"]].sum()
 monthly["share_usable"] = monthly["n_usable"] / monthly["n_rows"]
@@ -73,6 +73,8 @@ print(monthly.tail())
 
 closed = monthly.reindex(expected_months[:-1])
 x = closed.index.to_timestamp()
+print("Min share usable (closed months):", closed["share_usable"].min())
+
 
 fig, ax = plt.subplots(figsize=(10, 4))
 ax.plot(x, closed["n_rows"], marker="o", label="Listed rows")
