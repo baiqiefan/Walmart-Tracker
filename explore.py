@@ -57,14 +57,38 @@ print("Stores with repeated rows:", november_stores["n_rows"].gt(1).sum())
 print("Stores on multiple dates:", november_stores["first_date"].ne(november_stores["last_date"]).sum())
 print("Extra rows beyond one per store:", (november_stores["n_rows"] - 1).sum())
 
-# November was still in progress when this snapshot was taken.
-closed_months = monthly_counts.reindex(expected_months[:-1])
-ax = closed_months.plot(marker="o", figsize=(10, 4))
-ax.set_title("Walmart parking lot observations by month through October 2026")
+usable = aggregate(
+    group_by=["date"],
+    aggregates=[{"function": "count", "as": "n_usable"}],
+    filters=[{"column": "z", "operator": "is_not_null"}],
+    opening_version_id=snapshot,
+)
+
+coverage = counts_by_date.merge(usable, on="date", how="left")
+coverage["n_usable"] = coverage["n_usable"].fillna(0)
+
+monthly = coverage.groupby("month")[["n_rows", "n_usable"]].sum()
+monthly["share_usable"] = monthly["n_usable"] / monthly["n_rows"]
+print(monthly.tail())
+
+closed = monthly.reindex(expected_months[:-1])
+x = closed.index.to_timestamp()
+
+fig, ax = plt.subplots(figsize=(10, 4))
+ax.plot(x, closed["n_rows"], marker="o", label="Listed rows")
+ax.plot(x, closed["n_usable"], marker="o", label="Usable rows (z not null)")
+ax.set_ylim(bottom=0)
+ax.set_title("Walmart parking lot coverage by month through October 2026")
 ax.set_xlabel("Month")
 ax.set_ylabel("Number of observations")
-plt.tight_layout()
+ax.legend()
+fig.tight_layout()
+
 chart_dir = Path(__file__).resolve().parent / "charts"
 chart_dir.mkdir(exist_ok=True)
-ax.figure.savefig(chart_dir / "monthly_observations.png", dpi=180)
-plt.close(ax.figure)
+fig.savefig(chart_dir / "monthly_coverage.png", dpi=180)
+plt.close(fig)
+
+
+
+
