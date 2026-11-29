@@ -8,7 +8,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
 - [x] 0.3 Find the Python query route (capabilities, openapi.json, MCP tool docs); note anything undocumented
 - [x] 0.4 Safe key handling (.env, python-dotenv, .gitignore)
 - [x] 0.5 Data-access module (filters, errors, pagination, Parquet cache stamped with query date) — verified 2026-11-21: RI = 77 rows, 2nd run cache hit
-  - Cache file = `data/<query hash>_<version[:8]>.parquet`; `check_version=False` skips the 1-query version check (offline)
+  - Raw cache files use `data/<query hash>_<version[:8]>.parquet`. An explicit `opening_version_id` skips the live version lookup and checks the full ID inside the cached file. For an unpinned query, `check_version=False` uses the newest matching cache and can call the API on a miss.
   - Deps: requests, pandas, pyarrow, python-dotenv
 
 ## Phase 1 — Explore
@@ -22,7 +22,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - [x] On snapshot `226c23cf`, grouping the full history by store ID and taking the minimum date returned 3,559 stores. All 717 rows on Nov 21 were stores first seen that day. Across those rows the mean image count was 0 and the mean baseline and z were null. Distinguish listed stores from stores with a usable signal.
   - [ ] Compare the all-available-store signal with a matched same-store signal. For each year-over-year comparison, require usable observations in both months and report the number of matched stores. Use only information available at the forecast date.
   - [ ] Explain the coverage changes. April to July 2024 fell from 2,639 to 2,376 rows. February to April 2025 rose from 2,645 to 2,829 while mean images per returned row rose from 2.84 to 3.74. Missing stores are absent from these means. Sentinel-1C data access opened March 26, 2025 according to [ESA](https://lps25.esa.int/lps25-presentations/presentations/1297/_1297.pdf). Check source acquisition records to establish attribution.
-  - [x] Cache complete, version-pinned aggregates under `data/` by table and full request body. With the Rhode Island and aggregate caches populated, rerunning `explore.py` uses zero API queries.
+  - [x] Cache complete, version-pinned aggregates under `data/` by table and full request body. The coverage section of `explore.py` runs from its populated Rhode Island and aggregate caches.
 - [x] lot_mapped vs 300 m circle stores, Chart correlates
   - Oct 2026: 1,855 mapped vs 960 circle stores (sum = 2,815 ✓). Mapped lots get slightly more images (3.1 vs 2.8).
   - Gap (circle − mapped mean z) flips with season: −0.3 to −0.8 in Dec–Feb (mapped lots much brighter in winter, likely wet/snowy asphalt), +0.1 to +0.5 in Apr–Oct. 36-month mean ≈ 0. Summer gap widening (2024 ~+0.15, 2026 ~+0.4), unexplained, could be composition. Chart: `charts/z_by_lot_type.png`.
@@ -32,13 +32,22 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done
   - Tails are not explained by image count (share |z| > 3 is 6-12% at every image count).
   - Winter shift is mostly in mapped lots; circle-store distribution barely moves between Jan and Jul.
   - Use median or trimmed mean for the chain index (Phase 3), not the plain mean.
-  - NOTE: these raw rows came from new snapshot `78be526f-d089-50bc-af75-d8f5c8092768` (query() is not version-pinned); aggregates are still pinned to `226c23cf`. Jul 2026 count (2,810) matches the old snapshot.
-- [ ] Images per month over time
+  - Regenerated on the analysis snapshot `226c23cf` (5,587 rows, 2026-11-29). Statistics are identical to the earlier `78be526f` run, so the two snapshots agree for Jan and Jul 2026.
+  - [x] Pinned the January, July and Rhode Island raw reads to `226c23cf`. Verified the existing 77-row Rhode Island cache with zero API queries. Simulated pages verified that a version mismatch stops the read before caching. The distribution code rendered synthetic data and reran from cache in an offline test.
+- [x] Images per month over time
+  - [x] Verified the date summary on snapshot `226c23cf` loads from cache with zero API queries. It contains `rows` and `mean_images`, with one date per closed month from November 2023 through October 2026 (36 months).
+  - Saved `charts/images_per_month.png` and matched the row counts to the cached coverage totals. Mean radar images per store observation ranged from 1.97 in February 2024 to 3.74 in April 2025. Each mean uses listed observations with a recorded image count, so changes in which stores appear can affect it.
 
 ## Phase 2 — Validate the signal
-- [ ] Join NOAA monthly precipitation/snow by location
-- [ ] Weather effect on `change`; weather-adjusted series
-- [ ] Does `alarm` catch known events (hurricanes, closures)?
+- [~] Join NOAA monthly precipitation/snow by location
+  - [x] Rhode Island pilot on `226c23cf`. Both stores present in November 2023 supplied all 36 closed months (72 usable store-months, one mapped lot and one circle). Assigned each to the nearer of two reference stations, T. F. Green Airport (`USW00014765`) and Kingston (`USC00374266`), at 9.1 and 24.0 km respectively. Both stations had complete precipitation and snowfall in the preceding 12 months.
+  - The NOAA extract retrieved November 29, 2026 matched 71 of 72 store-months. Kingston had no October 2026 record. The join retains missing observations, uses monthly totals in mm and excludes totals with missing days or a quality flag. These stations represent local weather over the whole month. [NOAA monthly summaries](https://www.ncei.noaa.gov/access/search/datasets/global-summary-of-the-month/) · [NOAA field and flag definitions](https://www.ncei.noaa.gov/pub/data/cdo/documentation/gsom_doc.pdf)
+- [~] Weather effect on `change` and weather-adjusted series
+  - [x] Fit precipitation and snowfall to departures from each store's own same-calendar-month averages using November 2023 through October 2025. The fitted associations were −0.006 dB per 10 mm of precipitation and +0.137 dB per 100 mm of snowfall, each holding the other variable fixed. Subtracting that fitted weather component gives the adjusted series. [Radar measurement definitions](https://mostlyright.md/datasets/walmart-supercenter-parking-lot-fullness-us-since-2023)
+  - Across 11 held-out months with both stores, adding weather reduced mean absolute error for their equal-weight mean radar change from 0.364 to 0.353 dB. The benchmark uses each store's training-period average for that calendar month. PILOT ONLY: n = 2 stores, 11 test months, no standard errors. A 0.011 dB gain is within noise and the rain slope is effectively zero, so this is not evidence that weather adjustment helps. It is a code template to scale to many stores. Both inputs are retrospective releases. The chart is saved in `charts/ri_weather_adjustment.png`.
+- [~] Does `alarm` catch known events (hurricanes, closures)?
+  - [x] Asheville store 1317 closed after Helene in late September 2024 and partially reopened February 14, 2025. Its recorded alarm flagged 2 of 4 full closure months (October through January). It flagged 0 of 3 observed months in the four-month pre-event window (May through August). One pre-event month lacked a usable flag. The transition months are excluded. ANECDOTE ONLY (n = 1 store): monthly alarms were Oct F, Nov T, Dec T, Jan F, so the alarm missed half of the fully closed months. Store 1317's coordinates (35.577, -82.516) are consistent with the Bleachery Blvd store; WLOS confirms that store closed at the end of September 2024 and partially reopened Feb 14, 2025 (full reopening planned for spring). The Walmart directory page could not be loaded to confirm the store number. [Walmart store directory](https://www.walmart.com/store/1317-asheville-nc) · [On-site reopening coverage and store manager interview](https://wlos.com/news/local/reopen-asheville-walmart-welcomes-shoppers-for-first-time-since-helene-bleachery-boulevard-swannanoa-river-hurricane-tropical-storm-flooding)
+- Reproduce all three checks with `python validate_signal.py`. Initial radar requests used 2 queries returning 72 store observations and 7 event groups. Verified a full offline rerun and checked that changing held-out radar outcomes leaves both sets of predictions intact. Broader geographic and event validation remain open.
 
 ## Phase 3 — Chain-wide index
 - [ ] Robust aggregation (median z, image weighting)

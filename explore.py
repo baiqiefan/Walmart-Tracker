@@ -4,10 +4,12 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 
-df = query(["store_id", "date", "z"],
-           [{"column": "state", "operator": "eq", "value": "RI"}],
-           check_version=False,
-           )
+snapshot = "226c23cf-e264-5986-af11-54d762bd61fb"
+df = query(
+    ["store_id", "date", "z"],
+    [{"column": "state", "operator": "eq", "value": "RI"}],
+    opening_version_id=snapshot,
+)
 
 print(df["store_id"].value_counts())
 
@@ -15,16 +17,23 @@ df["month"] = df["date"].dt.to_period("M")
 print("Repeated store-months:", df.duplicated(["store_id",
 "month"]).sum())
 
-snapshot = "226c23cf-e264-5986-af11-54d762bd61fb"
-counts_by_date = aggregate(
+# Reuse the cached date summary for coverage and image availability.
+# Keep all four aggregates: the cache key is the full request body, so dropping
+# the unused mean_z/mean_baseline would trigger a new query.
+images_by_date = aggregate(
     group_by=["date"],
-    aggregates=[{"function": "count", "as": "n_rows"}],
+    aggregates=[
+        {"function": "count", "as": "rows"},
+        {"function": "avg", "column": "images", "as": "mean_images"},
+        {"function": "avg", "column": "z", "as": "mean_z"},
+        {"function": "avg", "column": "baseline", "as": "mean_baseline"},
+    ],
     opening_version_id=snapshot,
 )
-
+images_by_date["month"] = pd.to_datetime(images_by_date["date"]).dt.to_period("M")
+counts_by_date = images_by_date[["date", "rows", "month"]].rename(columns={"rows": "n_rows"})
 print(counts_by_date.sort_values("date").tail(10))
 
-counts_by_date["month"] = pd.to_datetime(counts_by_date["date"]).dt.to_period("M")
 monthly_counts = counts_by_date.groupby("month")["n_rows"].sum()
 print(monthly_counts.tail())
 
@@ -91,6 +100,24 @@ chart_dir.mkdir(exist_ok=True)
 fig.savefig(chart_dir / "monthly_coverage.png", dpi=180)
 plt.close(fig)
 
+# A single reporting date supplies each closed month's mean on this snapshot.
+closed_images = images_by_date.loc[
+    images_by_date["month"] < expected_months[-1], ["month", "date", "rows", "mean_images"]
+].set_index("month").sort_index()
+if not closed_images.index.equals(expected_months[:-1]):
+    raise ValueError("Expected one image summary for each closed month.")
+
+fig, ax = plt.subplots(figsize=(10, 4))
+ax.plot(closed_images.index.to_timestamp(), closed_images["mean_images"], marker="o", markersize=4)
+ax.set_title("Walmart parking lot image availability, Nov 2023 to Oct 2026")
+ax.set_xlabel("Month")
+ax.set_ylabel("Mean radar images per store observation")
+ax.set_ylim(bottom=0)
+ax.grid(axis="y", alpha=0.25)
+fig.tight_layout()
+fig.savefig(chart_dir / "images_per_month.png", dpi=180)
+plt.close(fig)
+
 # Lot type in one closed month: one row per store.
 lot_types = aggregate(
     group_by=["lot_mapped"],
@@ -139,9 +166,14 @@ plt.close(fig)
 # Distribution of z: raw rows for one winter and one summer month (~5.5k rows).
 months = {"Jan 2026": "2026-01-01", "Jul 2026": "2026-07-01"}
 z_rows = pd.concat(
-    [query(["store_id", "date", "z", "lot_mapped", "images"],
-           [{"column": "date", "operator": "eq", "value": day}]).assign(month=label)
-     for label, day in months.items()],
+    [
+        query(
+            ["store_id", "date", "z", "lot_mapped", "images"],
+            [{"column": "date", "operator": "eq", "value": day}],
+            opening_version_id=snapshot,
+        ).assign(month=label)
+        for label, day in months.items()
+    ],
     ignore_index=True,
 )
 

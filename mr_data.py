@@ -37,40 +37,62 @@ def current_version():
     return data["table"]["version_id"]
 
 
-def query(columns, filters=None, page_size=10_000, check_version=True):
+def _write_cache(df, path):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with NamedTemporaryFile(dir=CACHE_DIR, delete=False) as temp:
+        temp_path = temp.name
+    try:
+        df.to_parquet(temp_path, index=False)
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+def query(columns, filters=None, page_size=10_000, check_version=True, *,
+          opening_version_id=None):
+    """Read matching rows. An explicit version takes priority over check_version."""
     body = {"columns": columns, "filters": filters or [], "limit": page_size}
 
-    # cache file = <query hash>_<version>.parquet
+    # The version is already in the filename. Keep the hash compatible with older caches.
     key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
 
-    if check_version:
-        version = current_version()
-        path = os.path.join(CACHE_DIR, f"{key}_{version[:8]}.parquet")
-        if os.path.exists(path):
-            print(f"cache hit (version {version[:8]} is current): {path}")
-            return pd.read_parquet(path)
+    cache_version = opening_version_id
+    if cache_version is None and check_version:
+        cache_version = current_version()
+    if cache_version is not None:
+        path = os.path.join(CACHE_DIR, f"{key}_{cache_version[:8]}.parquet")
+        if os.path.isfile(path):
+            cached = pd.read_parquet(path)
+            # The filename has only eight characters of the version ID.
+            if not cached.empty and cached["version_id"].isin([cache_version]).all():
+                print(f"cache hit (version {cache_version[:8]}): {path}")
+                return cached
     else:
-        # offline / save a query: use whatever version we cached last
         matches = sorted(glob.glob(os.path.join(CACHE_DIR, f"{key}_*.parquet")),
                          key=os.path.getmtime)
         if matches:
             print(f"cache hit (version not checked): {matches[-1]}")
             return pd.read_parquet(matches[-1])
 
-    # page through the API
-    rows, cursor = [], None
-    for page in range(MAX_PAGES):
-        if cursor is not None:
-            body["cursor"] = cursor
+    page_body = body.copy()
+    if opening_version_id is not None:
+        page_body["opening_version_id"] = opening_version_id
 
-        data = _post(body)
+    rows = []
+    for page in range(MAX_PAGES):
+        data = _post(page_body)
+        version = data["table"]["version_id"]
+        if opening_version_id is not None and version != opening_version_id:
+            raise ValueError(f"Requested table version {opening_version_id}, got {version}.")
         rows.extend(data["rows"])
         cols = [c["name"] for c in data["columns"]]
-        version = data["table"]["version_id"]  # the version we actually got
         cursor = data["next_cursor"]
         print(f"page {page + 1}: {len(data['rows'])} rows")
         if cursor is None:
             break
+        # The cursor carries the version selected on the first page.
+        page_body = {**body, "cursor": cursor}
     else:
         raise RuntimeError(f"Stopped after {MAX_PAGES} pages without reaching the end")
 
@@ -83,9 +105,8 @@ def query(columns, filters=None, page_size=10_000, check_version=True):
     df["version_id"] = version
     df["fetched_at"] = pd.Timestamp(date.today())
 
-    os.makedirs(CACHE_DIR, exist_ok=True)
     path = os.path.join(CACHE_DIR, f"{key}_{version[:8]}.parquet")
-    df.to_parquet(path, index=False)
+    _write_cache(df, path)
     return df
 
 
@@ -124,15 +145,7 @@ def aggregate(group_by, aggregates, filters=None, *, limit=100, order_by=None,
     if opening_version_id:
         if data["table"]["version_id"] != opening_version_id:
             raise ValueError("Aggregate response has an unexpected table version.")
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        with NamedTemporaryFile(dir=CACHE_DIR, delete=False) as temp:
-            temp_path = temp.name
-        try:
-            df.to_parquet(temp_path, index=False)
-            os.replace(temp_path, path)
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
+        _write_cache(df, path)
     return df
 
 
