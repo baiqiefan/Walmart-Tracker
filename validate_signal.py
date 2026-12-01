@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import requests
+import statsmodels.api as sm
 
 from mr_data import CACHE_DIR, _write_cache, aggregate, query
 
@@ -44,7 +45,7 @@ def station_weather():
     if set(weather["station"]) != set(STATIONS) or weather.duplicated(["station", "month"]).any():
         raise ValueError("Expected distinct months from both NOAA reference stations.")
     for element, column in [("PRCP", "precip_mm"), ("SNOW", "snow_mm")]:
-        # GSOM attributes are days missing, measurement flag, quality flag, source.
+
         flags = raw[f"{element}_ATTRIBUTES"].str.split(",")
         complete = flags.str[0].isin(["", "0"]) & flags.str[2].eq("")
         amount = pd.to_numeric(raw[element], errors="raise")
@@ -66,7 +67,6 @@ def join_rhode_island(weather):
     if radar.duplicated(["store_id", "month"]).any():
         raise ValueError("Expected one usable radar reading per store and month.")
 
-    # Freeze the cohort and its nearest reference stations using the first month's locations.
     sites = radar.loc[radar["month"].eq(START), ["store_id", "lat", "lon"]]
     stations = weather.loc[weather["month"].eq(START), ["station", "station_lat", "station_lon"]]
     if sites.empty or len(stations) != len(STATIONS):
@@ -95,13 +95,22 @@ def weather_adjustment(panel):
     seasonal = data.loc[train].groupby(["store_id", "calendar_month"])[["change", *WEATHER]].mean()
     data = data.join(seasonal.add_suffix("_usual"), on=["store_id", "calendar_month"], validate="many_to_one")
 
-    # Estimate the association using departures from each store's own same-month averages.
     weather_delta = pd.DataFrame({col: data[col] - data[f"{col}_usual"] for col in WEATHER})
     change_delta = data["change"] - data["change_usual"]
-    slopes, _, rank, _ = np.linalg.lstsq(weather_delta.loc[train], change_delta.loc[train], rcond=None)
-    if rank != len(WEATHER):
+    if np.linalg.matrix_rank(weather_delta.loc[train]) != len(WEATHER):
         raise ValueError("Training months have insufficient independent rain and snow variation.")
-    weather_term = weather_delta @ slopes
+    # Each store x calendar month has 2 training years whose departures mirror each other,
+    # so cluster the standard errors by that pair (24 clusters, not 48 independent rows).
+    pair = data.loc[train, "store_id"] + "_" + data.loc[train, "calendar_month"].astype(str)
+    model = sm.OLS(change_delta.loc[train], weather_delta.loc[train]).fit(
+        cov_type="cluster", cov_kwds={"groups": pair}
+    )
+    slopes = model.params.to_numpy()
+    print(model.summary())
+    snow_ci = model.conf_int().loc["snow_mm"].tolist()
+    print(f"Snow slope 95% CI: [{snow_ci[0]:.6f}, {snow_ci[1]:.6f}] dB per mm")
+    print(f"Snow slope CI includes zero: {snow_ci[0] <= 0 <= snow_ci[1]}")
+    weather_term = weather_delta @ model.params
     data["weather_prediction"] = data["change_usual"] + weather_term
     data["adjusted_change"] = data["change"] - weather_term
 
@@ -110,7 +119,7 @@ def weather_adjustment(panel):
     monthly = test.groupby("month")[["adjusted_change", "change_usual", "weather_prediction"]].mean()
     monthly = monthly.reindex(months)
     store_counts = test.groupby("month")["store_id"].nunique().reindex(months, fill_value=0)
-    # Score both predictions only when the whole starting cohort has usable weather.
+
     monthly.loc[store_counts < panel["store_id"].nunique()] = np.nan
     if monthly["adjusted_change"].count() == 0:
         raise ValueError("No holdout months have complete coverage for the starting cohort.")

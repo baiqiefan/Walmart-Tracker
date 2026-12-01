@@ -4,3 +4,4 @@ numpy
 pyarrow
 python-dotenv
 matplotlib
+statsmodels
