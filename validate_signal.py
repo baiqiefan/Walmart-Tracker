@@ -8,10 +8,9 @@ import pandas as pd
 import requests
 import statsmodels.api as sm
 
-from mr_data import CACHE_DIR, _write_cache, aggregate, query
+from mr_data import CACHE_DIR, SNAPSHOT, _write_cache, aggregate, query
+from noaa import GSOM_URL, haversine_km, monthly_total
 
-
-SNAPSHOT = "226c23cf-e264-5986-af11-54d762bd61fb"
 START, END = "2023-11-01", "2026-10-31"
 HOLDOUT = pd.Timestamp("2025-11-01")
 STATIONS = ["USW00014765", "USC00374266"]  # T. F. Green Airport and Kingston
@@ -26,7 +25,7 @@ def station_weather():
         raw = pd.read_parquet(cache)
     else:
         response = requests.get(
-            "https://www.ncei.noaa.gov/access/services/data/v1",
+            GSOM_URL,
             params={
                 "dataset": "global-summary-of-the-month", "stations": ",".join(STATIONS),
                 "dataTypes": "PRCP,SNOW", "startDate": START, "endDate": END,
@@ -44,12 +43,8 @@ def station_weather():
     weather["month"] = pd.to_datetime(raw["DATE"], format="%Y-%m")
     if set(weather["station"]) != set(STATIONS) or weather.duplicated(["station", "month"]).any():
         raise ValueError("Expected distinct months from both NOAA reference stations.")
-    for element, column in [("PRCP", "precip_mm"), ("SNOW", "snow_mm")]:
-
-        flags = raw[f"{element}_ATTRIBUTES"].str.split(",")
-        complete = flags.str[0].isin(["", "0"]) & flags.str[2].eq("")
-        amount = pd.to_numeric(raw[element], errors="raise")
-        weather[column] = amount.where(complete & amount.ge(0))
+    weather["precip_mm"] = monthly_total(raw, "PRCP")
+    weather["snow_mm"] = monthly_total(raw, "SNOW")
     if not cached:
         _write_cache(raw, cache)
     return weather[["station", "month", "station_lat", "station_lon", *WEATHER]]
@@ -72,12 +67,8 @@ def join_rhode_island(weather):
     if sites.empty or len(stations) != len(STATIONS):
         raise ValueError("Missing starting locations for the store-to-station match.")
     pairs = sites.merge(stations, how="cross")
-    lat, lon, station_lat, station_lon = np.radians(
-        pairs[["lat", "lon", "station_lat", "station_lon"]].astype(float).to_numpy().T
-    )
-    a = (np.sin((lat - station_lat) / 2) ** 2
-         + np.cos(lat) * np.cos(station_lat) * np.sin((lon - station_lon) / 2) ** 2)
-    pairs["distance_km"] = 6371 * 2 * np.arcsin(np.sqrt(a.clip(0, 1)))
+    coordinates = pairs[["lat", "lon", "station_lat", "station_lon"]].astype(float)
+    pairs["distance_km"] = haversine_km(*coordinates.to_numpy().T)
     nearest = pairs.sort_values("distance_km").drop_duplicates("store_id")
     if not np.isfinite(nearest["distance_km"]).all():
         raise ValueError("Missing coordinates for a store-to-station match.")

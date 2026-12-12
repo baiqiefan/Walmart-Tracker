@@ -1,14 +1,24 @@
-import os, json, hashlib, time, glob
-from tempfile import NamedTemporaryFile
+import glob
+import hashlib
+import json
+import os
+import time
 from datetime import date
-import requests
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
 import pandas as pd
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 TABLE_ID = "c9814ce8-03ce-4ff8-8ec6-fce624b89dca"
+SNAPSHOT = "226c23cf-e264-5986-af11-54d762bd61fb"
+# November 2026 is incomplete in this snapshot.
+FIRST_MONTH, LAST_MONTH = "2023-11", "2026-10"
 URL = f"https://mostlyright.md/api/v2/public/tables/{TABLE_ID}/query"
-CACHE_DIR = "data"
+# Launching a script from another directory must still find the same paid downloads.
+CACHE_DIR = Path(__file__).resolve().parent / "data"
 MAX_PAGES = 20  # safety net: 20 x 10,000 rows is more than the whole table
 
 
@@ -19,7 +29,7 @@ def _post(body):
     # retry the SAME request on 429 (up to 5 tries)
     for attempt in range(5):
         resp = requests.post(URL, json=body, headers=headers, timeout=60)
-        if resp.status_code != 429:
+        if resp.status_code != 429 or attempt == 4:
             break
         wait = int(resp.headers.get("Retry-After", 10))
         print(f"rate limited, waiting {wait}s...")
@@ -38,8 +48,9 @@ def current_version():
 
 
 def _write_cache(df, path):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    with NamedTemporaryFile(dir=CACHE_DIR, delete=False) as temp:
+    directory = Path(path).parent
+    directory.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=directory, delete=False) as temp:
         temp_path = temp.name
     try:
         df.to_parquet(temp_path, index=False)
@@ -50,15 +61,17 @@ def _write_cache(df, path):
 
 
 def query(columns, filters=None, page_size=10_000, check_version=True, *,
-          opening_version_id=None):
-    """Read matching rows. An explicit version takes priority over check_version."""
+          opening_version_id=None, cache_only=False):
+    """Read matching rows. cache_only forbids both version lookups and live downloads."""
+    if not 1 <= page_size <= 10_000:
+        raise ValueError("page_size must be between 1 and 10,000 rows")
     body = {"columns": columns, "filters": filters or [], "limit": page_size}
 
     # The version is already in the filename. Keep the hash compatible with older caches.
     key = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
 
     cache_version = opening_version_id
-    if cache_version is None and check_version:
+    if cache_version is None and check_version and not cache_only:
         cache_version = current_version()
     if cache_version is not None:
         path = os.path.join(CACHE_DIR, f"{key}_{cache_version[:8]}.parquet")
@@ -75,22 +88,32 @@ def query(columns, filters=None, page_size=10_000, check_version=True, *,
             print(f"cache hit (version not checked): {matches[-1]}")
             return pd.read_parquet(matches[-1])
 
+    if cache_only:
+        raise FileNotFoundError(f"No matching cached rows for {key} (version {cache_version}).")
+
     page_body = body.copy()
     if opening_version_id is not None:
         page_body["opening_version_id"] = opening_version_id
 
     rows = []
+    expected_version = opening_version_id
+    seen_cursors = set()
     for page in range(MAX_PAGES):
         data = _post(page_body)
         version = data["table"]["version_id"]
-        if opening_version_id is not None and version != opening_version_id:
-            raise ValueError(f"Requested table version {opening_version_id}, got {version}.")
+        if expected_version is None:
+            expected_version = version
+        if version != expected_version:
+            raise ValueError(f"Expected table version {expected_version}, got {version}.")
         rows.extend(data["rows"])
         cols = [c["name"] for c in data["columns"]]
         cursor = data["next_cursor"]
         print(f"page {page + 1}: {len(data['rows'])} rows")
         if cursor is None:
             break
+        if cursor in seen_cursors:
+            raise RuntimeError("The API repeated a cursor. Stopped before requesting duplicate pages.")
+        seen_cursors.add(cursor)
         # The cursor carries the version selected on the first page.
         page_body = {**body, "cursor": cursor}
     else:
@@ -131,26 +154,27 @@ def aggregate(group_by, aggregates, filters=None, *, limit=100, order_by=None,
             print(f"aggregate cache hit ({opening_version_id[:8]})")
             return pd.read_parquet(path)
     data = _post(body)
+    if opening_version_id and data["table"]["version_id"] != opening_version_id:
+        raise ValueError("Aggregate response has an unexpected table version.")
     execution = data.get("execution", {})
-    if execution.get("truncated") or data.get("truncated"):
+    if execution.get("truncated") or data.get("truncated") or data.get("next_cursor"):
         raise ValueError("The API returned only some groups. Increase the limit.")
 
     print(execution)
-    
+
     df = pd.DataFrame(data["rows"], columns=[c["name"] for c in data["columns"]])
     if df.empty:
         print("warning: 0 groups returned. not caching (check your filters)")
         return df
-    
+
     if opening_version_id:
-        if data["table"]["version_id"] != opening_version_id:
-            raise ValueError("Aggregate response has an unexpected table version.")
         _write_cache(df, path)
     return df
 
 
 if __name__ == "__main__":
     df = query(["store_id", "date", "z"],
-               [{"column": "state", "operator": "eq", "value": "RI"}])
+               [{"column": "state", "operator": "eq", "value": "RI"}],
+               opening_version_id=SNAPSHOT)
     print(df.shape)
     print(df.head())
